@@ -1,5 +1,5 @@
-import { calcBED, elapsedAfterKickoff } from "./lq-model";
-import { CalcResult, failure, firstError, success, validInteger, validPositive } from "./validation";
+import { bedOfPhases, elapsedAfterKickoff, Phase } from "./lq-model";
+import { CalcResult, failure, firstError, success, validatePhases, validPositive } from "./validation";
 
 export interface TissueRepopulation {
   alphaBeta: number;
@@ -8,8 +8,7 @@ export interface TissueRepopulation {
 }
 
 export interface Module2Input {
-  n: number;
-  d: number;
+  phases: Phase[];
   T: number;
   tumor: TissueRepopulation;
   normal: TissueRepopulation;
@@ -27,27 +26,25 @@ export interface Module2Output {
   normal: RepopulationBED;
 }
 
-const NEGATIVE_BED_ERROR =
-  "BED hiệu dụng đang âm. Hãy kiểm tra K, thời gian điều trị và thời điểm bắt đầu hiệu chỉnh; không nên diễn giải kết quả âm như một liều sinh học có ý nghĩa lâm sàng.";
+const NEGATIVE_BED_ERROR = "Kết quả ra số âm, không có ý nghĩa. Kiểm tra lại K, thời gian xạ và T trì hoãn.";
 
-function repopulationBED(n: number, d: number, T: number, tissue: TissueRepopulation): RepopulationBED {
-  const grossBed = calcBED(n, d, tissue.alphaBeta);
+function repopulationBED(phases: Phase[], T: number, tissue: TissueRepopulation): RepopulationBED {
+  const grossBed = bedOfPhases(phases, tissue.alphaBeta);
   const elapsedDays = elapsedAfterKickoff(T, tissue.Tk);
   const loss = tissue.K * elapsedDays;
   return { grossBed, elapsedDays, loss, effectiveBed: grossBed - loss };
 }
 
-function validateInput({ n, d, T, tumor, normal }: Module2Input): string {
+function validateInput({ phases, T, tumor, normal }: Module2Input): string {
   return firstError(
-    validInteger(n, "Số phân liều"),
-    validPositive(d, "Liều mỗi phân liều"),
-    validPositive(T, "Thời gian điều trị"),
+    validatePhases(phases),
+    validPositive(T, "thời gian xạ T", true),
     validPositive(tumor.alphaBeta, "α/β mô bướu"),
-    validPositive(tumor.K, "K mô bướu", true),
-    validPositive(tumor.Tk, "Thời điểm T trì hoãn mô bướu", true),
+    validPositive(tumor.K, "hệ số tái sinh nhanh K", true),
+    validPositive(tumor.Tk, "T trì hoãn của mô bướu", true),
     validPositive(normal.alphaBeta, "α/β mô lành"),
-    validPositive(normal.K, "K mô lành", true),
-    validPositive(normal.Tk, "Thời điểm T trì hoãn mô lành", true),
+    validPositive(normal.K, "hệ số hiệu chỉnh mô lành", true),
+    validPositive(normal.Tk, "T trì hoãn của mô lành", true),
   );
 }
 
@@ -55,29 +52,14 @@ export function calculateModule2(input: Module2Input): CalcResult<Module2Output>
   const error = validateInput(input);
   if (error) return failure(error);
 
-  const tumor = repopulationBED(input.n, input.d, input.T, input.tumor);
-  const normal = repopulationBED(input.n, input.d, input.T, input.normal);
+  const tumor = repopulationBED(input.phases, input.T, input.tumor);
+  const normal = repopulationBED(input.phases, input.T, input.normal);
   if (tumor.effectiveBed < 0 || normal.effectiveBed < 0) return failure(NEGATIVE_BED_ERROR);
 
   return success({ tumor, normal });
 }
 
-export type TimelinePoint = {
-  day: number;
-  tumor: number;
-  normal: number;
-};
-
-// Effective BED (floored at 0) if the same dose were delivered over `day` days, for the time chart.
-export function bedTimeline(input: Module2Input, maxDay: number): TimelinePoint[] {
-  const points: TimelinePoint[] = [];
-  const stepDays = Math.max(1, Math.ceil(maxDay / 60));
-  for (let day = 0; day <= maxDay; day += stepDays) {
-    points.push({
-      day,
-      tumor: Math.max(0, repopulationBED(input.n, input.d, day, input.tumor).effectiveBed),
-      normal: Math.max(0, repopulationBED(input.n, input.d, day, input.normal).effectiveBed),
-    });
-  }
-  return points;
+// Tumour BED left after `day` days with the same schedule, floored at 0, for the time plot.
+export function effectiveBedOn(day: number, grossBed: number, K: number, Tk: number): number {
+  return Math.max(0, grossBed - K * elapsedAfterKickoff(day, Tk));
 }

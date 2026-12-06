@@ -7,6 +7,7 @@ const baseModule3: Module3Input = {
   n1: 35,
   d1: 2,
   alphaBeta: 10,
+  abNormal: 3,
   mode: "find_d2",
   n2: 40,
   d2: 1.6,
@@ -23,12 +24,20 @@ describe("calculateModule3", () => {
     expect(result.value.rounding).toBeNull();
   });
 
-  it("finds n2 for a given d2 and suggests the nearest integer", () => {
+  it("finds n2 for a given d2 and compares rounding down and up", () => {
     const result = calculateModule3({ ...baseModule3, mode: "find_n2" });
     if (!result.ok) throw new Error(result.error);
     expect(result.value.n2).toBeCloseTo(45.259, 3);
-    expect(result.value.rounding?.nearestFractions).toBe(45);
-    expect(result.value.rounding?.bedDifference).toBeCloseTo(-0.48);
+    expect(result.value.rounding?.lower).toEqual({ fractions: 45, bedDifference: expect.closeTo(-0.48, 2) });
+    expect(result.value.rounding?.upper.fractions).toBe(46);
+    expect(result.value.rounding?.upper.bedDifference).toBeGreaterThan(0);
+  });
+
+  it("uses the entered late-tissue α/β for the toxicity comparison", () => {
+    const result = calculateModule3({ ...baseModule3, abNormal: 2 });
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.lateBed1).toBeCloseTo(140);
+    expect(result.value.lateChange).toBeCloseTo(result.value.lateBed2 - 140);
   });
 
   it("accounts for repopulation on both schedules", () => {
@@ -36,6 +45,7 @@ describe("calculateModule3", () => {
     const result = calculateModule3({ ...baseModule3, mode: "find_n2", repopulation });
     if (!result.ok) throw new Error(result.error);
     expect(result.value.targetBed).toBeCloseTo(60.6);
+    expect(result.value.requiredBed2).toBeCloseTo(66.9);
     expect(result.value.n2).toBeCloseTo(66.9 / 1.856, 4);
   });
 
@@ -46,38 +56,32 @@ describe("calculateModule3", () => {
   });
 });
 
-const baseModule4: Module4Input = {
-  np: 30,
-  dp: 1.8,
-  DpOverride: null,
-  ne: 5,
-  de: 2,
-  DeOverride: null,
-  alphaBeta: 10,
-};
+const baseModule4: Module4Input = { np: 30, dp: 1.8, ne: 5, de: 2, alphaBeta: 10 };
 
 describe("calculateModule4", () => {
-  it("balances BED for the remaining dose", () => {
+  it("balances BED for the remaining dose and rounds to whole fractions", () => {
     const result = calculateModule4(baseModule4);
     if (!result.ok) throw new Error(result.error);
-    const { Dp, De, Dc, dc, ncExact } = result.value;
+    const { Dp, Dc, dc, ncExact, nRounded, dRounded, plannedBed, actualBed, deviationPct } = result.value;
+    expect(Dp).toBeCloseTo(54);
     expect(Dc).toBeCloseTo(44);
     expect(dc).toBeCloseTo(1.754545, 5);
     expect(ncExact).toBeCloseTo(25.078, 3);
-    const planned = Dp * (1 + 1.8 / 10);
-    const delivered = De * (1 + 2 / 10) + Dc * (1 + dc / 10);
-    expect(delivered).toBeCloseTo(planned);
+    expect(nRounded).toBe(25);
+    expect(dRounded).toBeCloseTo(1.76);
+    expect(plannedBed).toBeCloseTo(63.72);
+    expect(actualBed).toBeCloseTo(12 + 44 * 1.176);
+    expect(deviationPct).toBeCloseTo(((actualBed - plannedBed) / plannedBed) * 100);
   });
 
-  it("rejects an overridden total that does not match n × d", () => {
-    const result = calculateModule4({ ...baseModule4, DpOverride: 50 });
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain("không khớp");
+  it("rejects as many erroneous fractions as planned ones", () => {
+    const result = calculateModule4({ ...baseModule4, ne: 30 });
+    expect(result).toEqual({ ok: false, error: "Số phân liều chiếu sai phải ít hơn số phân liều theo kế hoạch." });
   });
 
-  it("rejects when the erroneous dose exceeds the planned dose", () => {
-    const result = calculateModule4({ ...baseModule4, ne: 30, de: 2 });
+  it("rejects when the erroneous dose reaches the planned dose", () => {
+    const result = calculateModule4({ ...baseModule4, ne: 5, de: 11 });
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain("Dₑ < Dₚ");
+    if (!result.ok) expect(result.error).toContain("Cần hội chẩn ngay");
   });
 });

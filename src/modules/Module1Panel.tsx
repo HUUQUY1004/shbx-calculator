@@ -1,98 +1,95 @@
 "use client";
 
-import { Dna, Layers } from "lucide-react";
-import { GroupedBarChart } from "@/components/charts/GroupedBarChart";
-import { useChartPalette } from "@/components/charts/chartPalette";
-import { ModuleShell } from "@/components/layout/ModuleShell";
-import { Callout } from "@/components/ui/Callout";
-import { Card } from "@/components/ui/Card";
-import { Formula } from "@/components/ui/Formula";
+import { useState } from "react";
+import { PhaseEditor, toDrafts, toPhases, type PhaseDraft } from "@/components/PhaseEditor";
+import { ErrorBox, ToolPanel } from "@/components/ToolPanel";
+import { Bars } from "@/components/ui/Bars";
+import { FormulaBlock } from "@/components/ui/FormulaBlock";
 import { NumberField } from "@/components/ui/NumberField";
-import { StatTile } from "@/components/ui/StatTile";
+import { AnswerCheck, Presets } from "@/components/ui/Presets";
+import { Readout } from "@/components/ui/Readout";
+import { calculateModule1, type Module1Input, type Module1Output } from "@/domain/module1-bed";
+import { MODULE1_PRESETS, type Expectation } from "@/domain/presets";
+import { isPositive } from "@/domain/validation";
 import { useFormFields } from "@/hooks/useFormFields";
-import { fixed } from "@/lib/format";
-import { calculateModule1, Module1Input, Module1Output } from "@/domain/module1-bed";
+import { fmt } from "@/lib/format";
+import { module1Results, module1Snapshot } from "@/reports/module1-report";
 
-export function Module1Panel() {
-  const { fields, setField, numberOf } = useFormFields({ n: "35", d: "2.0", abTumor: "10", abNormal: "3" });
-  const input: Module1Input = { n: numberOf("n"), d: numberOf("d"), abTumor: numberOf("abTumor"), abNormal: numberOf("abNormal") };
+const FORMULA = String.raw`\begin{gathered} \mathrm{BED} = \vn \cdot \vd \left(1 + \dfrac{\vd}{\vab}\right) \\[10pt] \mathrm{EQD2} = \dfrac{\mathrm{BED}}{1 + \frac{2}{\vab}} \end{gathered}`;
+
+const LEGEND = [
+  { symbol: String.raw`\vn,\ \vd`, text: "Số phân liều và liều của mỗi phân liều (Gy)" },
+  { symbol: String.raw`\vab`, text: "10 Gy cho khối u, 3 Gy cho mô lành đáp ứng muộn" },
+];
+
+export function Module1Panel({ hidden }: { hidden: boolean }) {
+  const { fields, setField, setMany, numberOf } = useFormFields({ abTumor: "10", abNormal: "3" });
+  const [phases, setPhases] = useState<PhaseDraft[]>([{ n: "35", d: "2" }]);
+  const [expected, setExpected] = useState<Expectation<Module1Output> | null>(null);
+
+  const input: Module1Input = { phases: toPhases(phases), abTumor: numberOf("abTumor"), abNormal: numberOf("abNormal") };
   const result = calculateModule1(input);
 
-  const formula = (
-    <Formula standalone>
-      <div>BED = n × d × [1 + d / (α/β)]</div>
-      <div>EQD2 = BED / [1 + 2 / (α/β)]</div>
-    </Formula>
-  );
+  // A manual edit means the numbers no longer belong to the loaded example.
+  const edited = <T,>(apply: (value: T) => void) => (value: T) => {
+    setExpected(null);
+    apply(value);
+  };
+  const loadPreset = (index: number) => {
+    const { values, expected: answer } = MODULE1_PRESETS[index];
+    setPhases(toDrafts(values.phases));
+    setMany({ abTumor: String(values.abTumor), abNormal: String(values.abNormal) });
+    setExpected(answer);
+  };
 
-  const inputs = (
+  const form = (
     <>
-      <Card title="Phác đồ xạ trị" icon={Layers}>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <NumberField id="m1_n" label="Số phân liều (n)" unit="fx" value={fields.n} onChange={setField("n")} min={1} step={1} />
-          <NumberField id="m1_d" label="Liều mỗi phân liều (d)" unit="Gy" value={fields.d} onChange={setField("d")} min={0.1} step={0.1} />
+      <PhaseEditor idPrefix="m1" legend="Phác đồ" phases={phases} onChange={edited(setPhases)} />
+      <fieldset>
+        <legend>Tỷ số α/β</legend>
+        <div className="two">
+          <NumberField id="m1-abT" label="Mô bướu (Gy)" value={fields.abTumor} min={0.1} invalid={!isPositive(input.abTumor)} onChange={edited(setField("abTumor"))} />
+          <NumberField id="m1-abN" label="Mô lành (Gy)" value={fields.abNormal} min={0.1} invalid={!isPositive(input.abNormal)} onChange={edited(setField("abNormal"))} />
         </div>
-      </Card>
-      <Card title="Tham số sinh học α/β" description="Chọn theo loại u và mô/endpoint cụ thể" icon={Dna}>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <NumberField id="m1_ab_tumor" label="α/β mô bướu" unit="Gy" value={fields.abTumor} onChange={setField("abTumor")} min={0.5} step={0.5} />
-          <NumberField id="m1_ab_normal" label="α/β mô lành" unit="Gy" value={fields.abNormal} onChange={setField("abNormal")} min={0.5} step={0.5} />
-        </div>
-      </Card>
+        <p className="hint">Nếu không chắc, giữ nguyên 10 và 3.</p>
+      </fieldset>
     </>
   );
 
   return (
-    <ModuleShell
-      formula={formula}
-      inputs={inputs}
-      error={result.ok ? undefined : result.error}
-      results={result.ok && <Module1Results output={result.value} input={input} />}
+    <ToolPanel
+      moduleId={1}
+      hidden={hidden}
+      formula={<FormulaBlock tex={FORMULA} legend={LEGEND} />}
+      presets={<Presets title="Ví dụ:" labels={MODULE1_PRESETS.map((p) => p.label)} onPick={loadPreset} />}
+      form={form}
+      results={
+        <>
+          {result.ok ? <Module1Results output={result.value} /> : <ErrorBox message={result.error} />}
+          <AnswerCheck expected={expected} output={result.ok ? result.value : null} />
+        </>
+      }
+      snapshot={result.ok ? module1Snapshot(input, result.value) : null}
     />
   );
 }
 
-function Module1Results({ output, input }: { output: Module1Output; input: Module1Input }) {
-  const palette = useChartPalette();
-  const { totalDose, tumor, normal } = output;
-  const series = [
-    { key: "tumor", name: `Mô bướu (α/β = ${tumor.alphaBeta})`, color: palette.series[0] },
-    { key: "normal", name: `Mô lành (α/β = ${normal.alphaBeta})`, color: palette.series[1] },
-  ];
-  const data = [
-    { metric: "Tổng liều D", tumor: totalDose, normal: totalDose },
-    { metric: "BED", tumor: tumor.bed, normal: normal.bed },
-    { metric: "EQD2", tumor: tumor.eqd2, normal: normal.eqd2 },
-  ];
-
+function Module1Results({ output }: { output: Module1Output }) {
+  const { totalDose, fractionCount, tumor, normal } = output;
   return (
     <>
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-        <StatTile
-          highlight
-          className="col-span-2 sm:col-span-1"
-          swatch={palette.series[0]}
-          label="BED mô bướu"
-          value={fixed(tumor.bed)}
-          unit={<>Gy<sub>{tumor.alphaBeta}</sub></>}
-          sub={<>EQD2 = <strong>{fixed(tumor.eqd2)} Gy</strong></>}
-        />
-        <StatTile
-          swatch={palette.series[1]}
-          label="BED mô lành"
-          value={fixed(normal.bed)}
-          unit={<>Gy<sub>{normal.alphaBeta}</sub></>}
-          sub={<>EQD2 = <strong>{fixed(normal.eqd2)} Gy</strong></>}
-        />
-        <StatTile label="Tổng liều vật lý" value={fixed(totalDose)} unit="Gy" sub={`${input.n} fx × ${input.d} Gy`} />
+      <div className="plain">
+        Xạ tổng cộng {fmt(totalDose, 1)} Gy trong {fractionCount} phân liều. Tác dụng lên mô bướu tương đương{" "}
+        <b>{fmt(tumor.eqd2, 1)} Gy</b> nếu xạ chuẩn 2 Gy mỗi phân liều; mô lành chịu tương đương <b>{fmt(normal.eqd2, 1)} Gy</b>.
       </div>
-      <Card title="So sánh liều sinh học" description="Không xét yếu tố thời gian T">
-        <GroupedBarChart data={data} categoryKey="metric" series={series} unit="Gy" />
-      </Card>
-      <Callout>
-        BED và EQD2 là các đại lượng mô hình hóa sinh học dựa trên mô hình LQ. Giá trị α/β = 10 Gy cho u và 3 Gy cho mô đáp ứng
-        muộn thường được dùng làm ví dụ minh họa, không phải hằng số đúng cho mọi khối u hoặc mọi cơ quan.
-      </Callout>
+      <Readout rows={module1Results(output)} />
+      <Bars
+        items={[
+          { label: "Tổng liều", value: totalDose, fill: "f-g" },
+          { label: "BED mô bướu", value: tumor.bed, fill: "f-t" },
+          { label: "BED mô lành", value: normal.bed, fill: "f-n" },
+        ]}
+      />
     </>
   );
 }

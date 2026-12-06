@@ -3,11 +3,8 @@ import { CalcResult, failure, firstError, success, validInteger, validPositive }
 export interface Module4Input {
   np: number;
   dp: number;
-  // null means "derive the total from fractions × dose".
-  DpOverride: number | null;
   ne: number;
   de: number;
-  DeOverride: number | null;
   alphaBeta: number;
 }
 
@@ -17,28 +14,18 @@ export interface Module4Output {
   Dc: number;
   dc: number;
   ncExact: number;
+  nRounded: number;
+  dRounded: number;
   plannedBed: number;
-  erroneousBed: number;
-  correctionBed: number;
+  actualBed: number;
+  deviationPct: number;
 }
 
-const TOTAL_TOLERANCE_GY = 0.01;
-
+const TOO_MANY_ERRONEOUS_ERROR = "Số phân liều chiếu sai phải ít hơn số phân liều theo kế hoạch.";
 const NO_REMAINING_DOSE_ERROR =
-  "Tổng liều đã chiếu sai phải nhỏ hơn tổng liều theo kế hoạch (Dₑ < Dₚ). Không còn phần liều dương để hiệu chỉnh; cần đánh giá chuyên môn ngay.";
+  "Tổng liều sai đã bằng hoặc vượt tổng liều theo kế hoạch, không còn liều để chia. Cần hội chẩn ngay.";
 const INVALID_DC_ERROR =
-  "Liều mỗi phân liều hiệu chỉnh tính được không dương hoặc không hợp lệ. Không thể đề xuất từ bộ dữ liệu này.";
-
-function mismatchError(input: Module4Input, Dp: number, De: number): string {
-  const { np, dp, ne, de, DpOverride, DeOverride } = input;
-  if (DpOverride !== null && Math.abs(Dp - np * dp) > TOTAL_TOLERANCE_GY) {
-    return `Tổng liều kế hoạch nhập vào (${Dp} Gy) không khớp nₚ × dₚ = ${(np * dp).toFixed(2)} Gy. Hãy kiểm tra hoặc đồng bộ các thông số.`;
-  }
-  if (DeOverride !== null && Math.abs(De - ne * de) > TOTAL_TOLERANCE_GY) {
-    return `Tổng liều đã chiếu sai nhập vào (${De} Gy) không khớp nₑ × dₑ = ${(ne * de).toFixed(2)} Gy. Mô hình hiện tại giả định tất cả phân liều sai có cùng dₑ.`;
-  }
-  return "";
-}
+  "Không tìm được liều hợp lệ cho phần còn lại vì tác dụng đã chiếu vượt kế hoạch. Cần hội chẩn ngay.";
 
 function totalBED(totalDose: number, dosePerFraction: number, alphaBeta: number): number {
   return totalDose * (1 + dosePerFraction / alphaBeta);
@@ -50,34 +37,40 @@ export function correctedDosePerFraction(Dp: number, dp: number, De: number, de:
 }
 
 export function calculateModule4(input: Module4Input): CalcResult<Module4Output> {
-  const { np, dp, ne, de, alphaBeta, DpOverride, DeOverride } = input;
-  const Dp = DpOverride ?? np * dp;
-  const De = DeOverride ?? ne * de;
+  const { np, dp, ne, de, alphaBeta } = input;
   const error = firstError(
-    validInteger(np, "Số phân liều theo kế hoạch"),
-    validPositive(dp, "Liều mỗi phân liều theo kế hoạch"),
-    validInteger(ne, "Số phân liều đã chiếu sai"),
-    validPositive(de, "Liều mỗi phân liều sai"),
-    validPositive(alphaBeta, "α/β"),
-    validPositive(Dp, "Tổng liều theo kế hoạch"),
-    validPositive(De, "Tổng liều đã chiếu sai"),
-    mismatchError(input, Dp, De),
+    validInteger(np, "số phân liều theo kế hoạch"),
+    validPositive(dp, "liều mỗi phân liều theo kế hoạch"),
+    validInteger(ne, "số phân liều đã chiếu sai"),
+    validPositive(de, "liều mỗi phân liều sai"),
+    validPositive(alphaBeta, "tỷ số α/β"),
   );
   if (error) return failure(error);
 
+  const Dp = np * dp;
+  const De = ne * de;
   const Dc = Dp - De;
+  if (ne >= np) return failure(TOO_MANY_ERRONEOUS_ERROR);
   if (Dc <= 0) return failure(NO_REMAINING_DOSE_ERROR);
   const dc = correctedDosePerFraction(Dp, dp, De, de);
-  if (!Number.isFinite(dc) || dc <= 0) return failure(INVALID_DC_ERROR);
+  if (!(dc > 0)) return failure(INVALID_DC_ERROR);
+
+  const ncExact = Dc / dc;
+  const nRounded = Math.max(1, Math.round(ncExact));
+  const dRounded = Dc / nRounded;
+  const plannedBed = totalBED(Dp, dp, alphaBeta);
+  const actualBed = totalBED(De, de, alphaBeta) + totalBED(Dc, dRounded, alphaBeta);
 
   return success({
     Dp,
     De,
     Dc,
     dc,
-    ncExact: Dc / dc,
-    plannedBed: totalBED(Dp, dp, alphaBeta),
-    erroneousBed: totalBED(De, de, alphaBeta),
-    correctionBed: totalBED(Dc, dc, alphaBeta),
+    ncExact,
+    nRounded,
+    dRounded,
+    plannedBed,
+    actualBed,
+    deviationPct: ((actualBed - plannedBed) / plannedBed) * 100,
   });
 }

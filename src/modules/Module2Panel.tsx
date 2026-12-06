@@ -1,132 +1,158 @@
 "use client";
 
-import { HeartPulse, Layers, Target } from "lucide-react";
-import { TimelineChart } from "@/components/charts/TimelineChart";
-import { useChartPalette } from "@/components/charts/chartPalette";
-import { ModuleShell } from "@/components/layout/ModuleShell";
-import { Callout } from "@/components/ui/Callout";
-import { Card } from "@/components/ui/Card";
-import { Formula } from "@/components/ui/Formula";
+import { useState } from "react";
+import { PhaseEditor, toDrafts, toPhases, type PhaseDraft } from "@/components/PhaseEditor";
+import { RepopulationPlot } from "@/components/RepopulationPlot";
+import { ErrorBox, ToolPanel } from "@/components/ToolPanel";
+import { FormulaBlock } from "@/components/ui/FormulaBlock";
 import { NumberField } from "@/components/ui/NumberField";
-import { StatTile } from "@/components/ui/StatTile";
+import { AnswerCheck, Presets } from "@/components/ui/Presets";
+import { Readout } from "@/components/ui/Readout";
+import { calcEQD2, overallTreatmentTime } from "@/domain/lq-model";
+import { calculateModule2, type Module2Input, type Module2Output } from "@/domain/module2-repopulation";
+import { MODULE2_PRESETS, type Expectation } from "@/domain/presets";
+import { isPositive } from "@/domain/validation";
 import { useFormFields } from "@/hooks/useFormFields";
-import { fixed } from "@/lib/format";
-import { bedTimeline, calculateModule2, Module2Input, Module2Output } from "@/domain/module2-repopulation";
+import { fmt } from "@/lib/format";
+import { module2Readout, module2Snapshot } from "@/reports/module2-report";
 
-const DEFAULTS = { n: "35", d: "2.0", T: "35", abTumor: "10", kTumor: "0", tkTumor: "0", abNormal: "3", kNormal: "0", tkNormal: "0" };
+const FORMULA = String.raw`\mathrm{BED} = \vn \cdot \vd \left(1 + \dfrac{\vd}{\vab}\right) - \vK\,(\vT - \vTd)`;
 
-export function Module2Panel() {
-  const { fields, setField, numberOf } = useFormFields(DEFAULTS);
+const LEGEND = [
+  { symbol: String.raw`\vn,\ \vd`, text: "Số phân liều và liều của mỗi phân liều (Gy)" },
+  { symbol: String.raw`\vT`, text: "Thời gian xạ (ngày)" },
+  { symbol: String.raw`\vTd`, text: "Thời gian bắt đầu tái sinh nhanh (ngày)" },
+  { symbol: String.raw`\vK`, text: "Hệ số tái sinh nhanh (Gy BED/ngày)" },
+];
+
+const DEFAULTS = { T: "46", abT: "10", K: "0.462", Td: "21", abN: "3", KN: "0", TdN: "0", perDay: "1", perWeek: "5" };
+
+export function Module2Panel({ hidden }: { hidden: boolean }) {
+  const { fields, setField, setMany, numberOf } = useFormFields(DEFAULTS);
+  const [phases, setPhases] = useState<PhaseDraft[]>([{ n: "35", d: "2" }]);
+  const [expected, setExpected] = useState<Expectation<Module2Output> | null>(null);
+
   const input: Module2Input = {
-    n: numberOf("n"),
-    d: numberOf("d"),
+    phases: toPhases(phases),
     T: numberOf("T"),
-    tumor: { alphaBeta: numberOf("abTumor"), K: numberOf("kTumor"), Tk: numberOf("tkTumor") },
-    normal: { alphaBeta: numberOf("abNormal"), K: numberOf("kNormal"), Tk: numberOf("tkNormal") },
+    tumor: { alphaBeta: numberOf("abT"), K: numberOf("K"), Tk: numberOf("Td") },
+    normal: { alphaBeta: numberOf("abN"), K: numberOf("KN"), Tk: numberOf("TdN") },
   };
   const result = calculateModule2(input);
 
-  const formula = (
-    <Formula standalone>
-      BED = n × d × [1 + d / (α/β)] − K × (T − T<sub>trì hoãn</sub>)
-    </Formula>
-  );
+  const edited = <T,>(apply: (value: T) => void) => (value: T) => {
+    setExpected(null);
+    apply(value);
+  };
+  const field = (key: keyof typeof DEFAULTS) => edited(setField(key));
+  const loadPreset = (index: number) => {
+    const { values, expected: answer } = MODULE2_PRESETS[index];
+    setPhases(toDrafts(values.phases));
+    setMany({
+      T: String(values.T),
+      abT: String(values.abTumor),
+      K: String(values.K),
+      Td: String(values.Tk),
+      abN: String(values.abNormal),
+      KN: String(values.KNormal),
+      TdN: String(values.TkNormal),
+    });
+    setExpected(answer);
+  };
+  const fillTreatmentDays = () => {
+    const fractions = input.phases.reduce((sum, phase) => sum + (Number.isInteger(phase.n) ? phase.n : 0), 0);
+    field("T")(String(overallTreatmentTime(fractions, numberOf("perDay"), numberOf("perWeek"))));
+    document.getElementById("m2-T")?.focus();
+  };
 
-  const inputs = (
+  const form = (
     <>
-      <Card title="Liều & thời gian xạ" icon={Layers}>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <NumberField id="m2_n" label="Số phân liều (n)" unit="fx" value={fields.n} onChange={setField("n")} min={1} step={1} />
-          <NumberField id="m2_d" label="Liều/phân liều (d)" unit="Gy" value={fields.d} onChange={setField("d")} min={0.1} step={0.1} />
-          <NumberField id="m2_T" label="Thời gian xạ (T)" unit="ngày" value={fields.T} onChange={setField("T")} min={1} step={1} />
+      <PhaseEditor idPrefix="m2" legend="Thông số liều" phases={phases} onChange={edited(setPhases)}>
+        <NumberField id="m2-T" className="field field-gap" label="Thời gian xạ T (ngày)" value={fields.T} min={0} invalid={!isPositive(input.T, true)} onChange={field("T")} />
+        <div className="helper">
+          <div>
+            <label htmlFor="m2-perday">Số phân liều mỗi ngày</label>
+            <select id="m2-perday" value={fields.perDay} onChange={(e) => setField("perDay")(e.target.value)}>
+              {["1", "2", "3"].map((v) => <option key={v}>{v}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="m2-perweek">Số ngày xạ mỗi tuần</label>
+            <select id="m2-perweek" value={fields.perWeek} onChange={(e) => setField("perWeek")(e.target.value)}>
+              {["5", "6", "7"].map((v) => <option key={v}>{v}</option>)}
+            </select>
+          </div>
+          <button type="button" className="text-btn" onClick={fillTreatmentDays}>
+            Tính số ngày
+          </button>
         </div>
-      </Card>
-      <Card title="Mô bướu" description="Thường tăng sinh & có thể tăng sinh nhanh" icon={Target}>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <NumberField id="m2_ab_tumor" label="α/β" unit="Gy" value={fields.abTumor} onChange={setField("abTumor")} min={0.5} step={0.5} />
-          <NumberField id="m2_K_tumor" label="K" unit="Gy/ngày" value={fields.kTumor} onChange={setField("kTumor")} min={0} step={0.05} />
-          <NumberField id="m2_T_delay" label={<>T<sub>trì hoãn</sub></>} unit="ngày" value={fields.tkTumor} onChange={setField("tkTumor")} min={0} step={1} />
+      </PhaseEditor>
+      <fieldset>
+        <legend>Đại lượng cho mô bướu</legend>
+        <div className="two">
+          <NumberField id="m2-abT" label="Tỷ số α/β mô bướu (Gy)" value={fields.abT} min={0.1} invalid={!isPositive(input.tumor.alphaBeta)} onChange={field("abT")} />
+          <NumberField id="m2-K" label="Hệ số tái sinh nhanh K (Gy BED/ngày)" value={fields.K} min={0} invalid={!isPositive(input.tumor.K, true)} onChange={field("K")} />
         </div>
-        <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-          Nhập K = 0 nếu chưa có giá trị phù hợp cho loại u. T<sub>trì hoãn</sub> cần chọn theo dữ liệu của loại u, không mặc định 21
-          ngày cho mọi bệnh.
+        <NumberField id="m2-Td" label={<>T<sub>trì hoãn</sub>: thời gian bắt đầu tái sinh nhanh (ngày)</>} value={fields.Td} min={0} invalid={!isPositive(input.tumor.Tk, true)} onChange={field("Td")} />
+        <p className="hint">Các ví dụ trong sách Hall dùng K = 0,462 Gy BED/ngày.</p>
+      </fieldset>
+      <fieldset>
+        <legend>
+          Đại lượng cho mô lành <small>(có thể bỏ qua)</small>
+        </legend>
+        <div className="two">
+          <NumberField id="m2-abN" label="Tỷ số α/β mô lành (Gy)" value={fields.abN} min={0.1} invalid={!isPositive(input.normal.alphaBeta)} onChange={field("abN")} />
+          <NumberField id="m2-KN" label={<>Hệ số hiệu chỉnh mô lành K<sub>mô lành</sub> (Gy BED/ngày)</>} value={fields.KN} min={0} invalid={!isPositive(input.normal.K, true)} onChange={field("KN")} />
+        </div>
+        <NumberField id="m2-TdN" label={<>T<sub>trì hoãn, mô lành</sub> (ngày)</>} value={fields.TdN} min={0} invalid={!isPositive(input.normal.Tk, true)} onChange={field("TdN")} />
+        <p className="hint">
+          Mô lành đáp ứng muộn hầu như không tái sinh trong thời gian xạ trị, nên thường để K<sub>mô lành</sub> = 0.
         </p>
-      </Card>
-      <Card title="Mô lành" description="Chọn mô/endpoint cụ thể" icon={HeartPulse}>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <NumberField id="m2_ab_normal" label="α/β" unit="Gy" value={fields.abNormal} onChange={setField("abNormal")} min={0.5} step={0.5} />
-          <NumberField id="m2_K_normal" label={<>K<sub>mô lành</sub></>} unit="Gy/ngày" value={fields.kNormal} onChange={setField("kNormal")} min={0} step={0.05} />
-          <NumberField id="m2_T_delay_normal" label={<>T<sub>trì hoãn</sub></>} unit="ngày" value={fields.tkNormal} onChange={setField("tkNormal")} min={0} step={1} />
-        </div>
-        <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-          Đặt 0 nếu mô hình không xét tái sinh cho mô/endpoint này. Không mặc định rằng mọi mô lành đều không tái sinh.
-        </p>
-      </Card>
+      </fieldset>
     </>
   );
 
   return (
-    <ModuleShell
-      formula={formula}
-      inputs={inputs}
-      error={result.ok ? undefined : result.error}
-      results={result.ok && <Module2Results output={result.value} input={input} />}
+    <ToolPanel
+      moduleId={2}
+      hidden={hidden}
+      formula={<FormulaBlock long tex={FORMULA} legend={LEGEND} />}
+      presets={<Presets title="Ví dụ trong sách Hall:" labels={MODULE2_PRESETS.map((p) => p.label)} onPick={loadPreset} />}
+      form={form}
+      results={
+        <>
+          {result.ok ? <Module2Results input={input} output={result.value} /> : <ErrorBox message={result.error} />}
+          <AnswerCheck expected={expected} output={result.ok ? result.value : null} />
+        </>
+      }
+      snapshot={result.ok ? module2Snapshot(input, result.value) : null}
     />
   );
 }
 
-// Avoids a meaningless "−0.00 Gy" when repopulation is not applied.
-function lossSummary(grossBed: number, loss: number): string {
-  return loss > 0 ? `Gốc ${fixed(grossBed)} Gy · tái sinh −${fixed(loss)} Gy` : "Không trừ tái sinh";
-}
-
-function Module2Results({ output, input }: { output: Module2Output; input: Module2Input }) {
-  const palette = useChartPalette();
-  const { tumor, normal } = output;
-  const maxDay = Math.ceil(Math.max(input.T, input.tumor.Tk, input.normal.Tk) * 1.5);
-  const series = [
-    { key: "tumor", name: `Mô bướu (α/β = ${input.tumor.alphaBeta})`, color: palette.series[0] },
-    { key: "normal", name: `Mô lành (α/β = ${input.normal.alphaBeta})`, color: palette.series[1] },
-  ];
-  const markers = [
-    { day: input.T, label: `T = ${input.T}`, emphasis: true },
-    ...(input.tumor.K > 0 && input.tumor.Tk > 0 ? [{ day: input.tumor.Tk, label: `Tₖ u = ${input.tumor.Tk}` }] : []),
-  ];
-
+function Module2Results({ input, output }: { input: Module2Input; output: Module2Output }) {
+  const { tumor } = output;
+  const eqd2 = fmt(calcEQD2(tumor.effectiveBed, input.tumor.alphaBeta), 1);
   return (
     <>
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-        <StatTile
-          highlight
-          className="col-span-2 sm:col-span-1"
-          swatch={palette.series[0]}
-          label="BED mô bướu hiệu dụng"
-          value={fixed(tumor.effectiveBed)}
-          unit={<>Gy<sub>{input.tumor.alphaBeta}</sub></>}
-          sub={lossSummary(tumor.grossBed, tumor.loss)}
-        />
-        <StatTile
-          label="Số ngày tái sinh"
-          value={fixed(tumor.elapsedDays)}
-          unit="ngày"
-          sub={<>T = {input.T} · T<sub>k</sub> = {input.tumor.Tk} · K = {input.tumor.K}</>}
-        />
-        <StatTile
-          swatch={palette.series[1]}
-          label="BED mô lành hiệu dụng"
-          value={fixed(normal.effectiveBed)}
-          unit={<>Gy<sub>{input.normal.alphaBeta}</sub></>}
-          sub={lossSummary(normal.grossBed, normal.loss)}
-        />
+      <div className="plain">
+        {tumor.elapsedDays > 0 ? (
+          <>
+            Liệu trình kéo dài <b>{fmt(tumor.elapsedDays, 0)} ngày</b> sau thời điểm bắt đầu tái sinh nhanh, nên mất{" "}
+            <span className="warn">
+              <b>{fmt(tumor.loss, 1)} Gy</b>
+            </span>
+            . Tác dụng còn lại lên mô bướu tương đương <b>{eqd2} Gy</b> xạ chuẩn.
+          </>
+        ) : (
+          <>
+            Liệu trình kết thúc trước thời điểm bắt đầu tái sinh nhanh, nên <b>không mất liều</b>. Tác dụng lên mô bướu tương đương{" "}
+            <b>{eqd2} Gy</b> xạ chuẩn.
+          </>
+        )}
       </div>
-      <Card title="BED hiệu dụng theo thời gian điều trị" description="Cùng tổng liều, kéo dài hoặc rút ngắn thời gian xạ">
-        <TimelineChart data={bedTimeline(input, maxDay)} series={series} markers={markers} unit="Gy" />
-      </Card>
-      <Callout tone="warning">
-        Mô hình chỉ trừ phần hiệu chỉnh sau thời điểm T<sub>k</sub>. K = 0 nghĩa là không áp dụng hiệu chỉnh tái sinh. Việc chọn
-        K và T<sub>k</sub> cần dựa trên loại mô và bằng chứng phù hợp; mô đáp ứng sớm và muộn không nên mặc định dùng chung giả
-        định.
-      </Callout>
+      <Readout rows={module2Readout(input, output)} />
+      <RepopulationPlot grossBed={tumor.grossBed} K={input.tumor.K} Tk={input.tumor.Tk} T={input.T} />
     </>
   );
 }
